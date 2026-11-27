@@ -108,6 +108,12 @@ object HealthChecksData {
         return list
     }
 
+    /** دقائق اليوم بنظام 24 ساعة. العصر (3) والمغرب (4) والعشاء (5) مخزنة بنظام 12 ساعة. */
+    private fun minutesOf24(index: Int, time: String): Int {
+        val m = LocationAdjuster.timeToMinutes(time)
+        return if (index >= 3 && m < 12 * 60) m + 12 * 60 else m
+    }
+
     // ── الموقع ──────────────────────────────────────────────────────────────
     private fun location(ctx: Context): List<Check> {
         val g = "الموقع والمواقيت"
@@ -138,7 +144,8 @@ object HealthChecksData {
             val loc = LocationAdjuster.readCached(ctx)
             val t = LocationAdjuster.getAdjustedTimes(loc.lat, loc.lng,
                 cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH), loc.alt)
-            val m = t.map { LocationAdjuster.timeToMinutes(it) }
+            // الأوقات العصر/المغرب/العشاء مخزنة بنظام 12 ساعة، نحوّلها لـ24 قبل المقارنة
+            val m = t.mapIndexed { i, s -> minutesOf24(i, s) }
             val ok = m.size == 6 && m[0] < m[2] && m[2] < m[3] && m[3] < m[4] && m[4] < m[5]
             if (ok) Check(g, "حساب مواقيت اليوم", Status.OK, "الفجر ${t[0]} | الظهر ${t[2]} | العشاء ${t[5]}")
             else Check(g, "حساب مواقيت اليوم", Status.FAIL, "ترتيب الأوقات غير منطقي: ${t.joinToString()}")

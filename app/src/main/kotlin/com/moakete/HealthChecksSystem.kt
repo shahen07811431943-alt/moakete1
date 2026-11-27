@@ -124,7 +124,7 @@ object HealthChecksSystem {
             if (Build.VERSION.SDK_INT < 26) return@guard Check(g, "قناة تنبيهات الأذان", Status.OK, "")
             val ch = nm.getNotificationChannel("prayer_alerts_channel")
             when {
-                ch == null -> Check(g, "قناة تنبيهات الأذان", Status.WARN, "القناة لم تُنشأ بعد (تُنشأ عند أول أذان)")
+                ch == null -> Check(g, "قناة تنبيهات الأذان", Status.INFO, "القناة لم تُنشأ بعد (تُنشأ عند أول أذان)")
                 ch.importance == NotificationManager.IMPORTANCE_NONE ->
                     Check(g, "قناة تنبيهات الأذان", Status.FAIL, "المستخدم أوقف القناة — لن يظهر الأذان")
                 else -> Check(g, "قناة تنبيهات الأذان", Status.OK, "الأهمية=${ch.importance}")
@@ -158,7 +158,7 @@ object HealthChecksSystem {
             val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
             val b = usm.appStandbyBucket
             val name = when (b) {
-                10 -> "نشط (ACTIVE)"; 20 -> "مجموعة العمل"; 30 -> "متكرر"
+                5 -> "مستثنى (EXEMPTED)"; 10 -> "نشط (ACTIVE)"; 20 -> "مجموعة العمل"; 30 -> "متكرر"
                 40 -> "نادر (RARE)"; 45 -> "مقيّد (RESTRICTED)"; 50 -> "مُعطّل (NEVER)"
                 else -> "غير معروف ($b)"
             }

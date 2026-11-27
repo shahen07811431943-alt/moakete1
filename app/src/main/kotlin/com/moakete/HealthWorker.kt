@@ -33,7 +33,8 @@ object HealthRunner {
         try { checks += HealthChecksData.firestoreProbe(ctx) } catch (e: Throwable) {
             checks += Check("عام", "فحص القاعدة المشتركة", Status.FAIL, e.toString())
         }
-        val report = HealthReport(System.currentTimeMillis(), checks)
+        // تجميع الفحوص حسب المجموعة لتظهر كل مجموعة مرة واحدة
+        val report = HealthReport(System.currentTimeMillis(), checks.groupBy { it.group }.values.flatten())
         HealthStore.save(ctx, report)
         HealthLog.event(ctx, "health_run", "overall=${report.overall.name} ok=${report.count(Status.OK)} " +
                 "warn=${report.count(Status.WARN)} fail=${report.count(Status.FAIL)}")
