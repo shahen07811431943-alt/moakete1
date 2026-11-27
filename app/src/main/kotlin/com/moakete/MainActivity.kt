@@ -189,6 +189,7 @@ class MainActivity : ComponentActivity() {
                             scheduleAllPrayers(context)
                         }
                     )
+                    "health" -> HealthScreen { currentScreen = "settings" }
                     "calendar" -> Column(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f)) {
                             PrayerCalendarScreen(selectedPrayerForCalendar) { currentScreen = "main" }
@@ -223,7 +224,8 @@ class MainActivity : ComponentActivity() {
                                     "settings" -> SettingsScreen(
                                         appBrightness, { appBrightness = it },
                                         registrationInfo,
-                                        registrationError
+                                        registrationError,
+                                        onOpenHealth = { currentScreen = "health" }
                                     ) {
                                         saveSettings(context, appBrightness)
                                         currentScreen = "main"
@@ -315,6 +317,7 @@ class MainActivity : ComponentActivity() {
 
             cancelAllPrayersStatic(context, alarmManager)
 
+            val scheduled = org.json.JSONObject()
             prayerTimes.forEachIndexed { index, timeStr ->
                 try {
                     val alarmCal = buildAlarmCalendar(timeStr, prayerNames[index], targetDate)
@@ -332,9 +335,11 @@ class MainActivity : ComponentActivity() {
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
                     scheduleSingleAlarm(alarmManager, alarmCal, pendingIntent)
+                    scheduled.put(prayerNames[index], alarmCal.timeInMillis)
                     Log.d(TAG, "Scheduled ${prayerNames[index]} at ${alarmCal.time}")
                 } catch (e: Exception) {
                     Log.e(TAG, "Error scheduling ${prayerNames[index]}: ${e.message}", e)
+                    HealthLog.error(context, "schedule", "${prayerNames[index]}: ${e.message}")
                 }
             }
 
@@ -356,8 +361,12 @@ class MainActivity : ComponentActivity() {
                         },
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     ))
+                    scheduled.put("الأذان الأول", fajrCal.timeInMillis)
                     Log.d(TAG, "Scheduled الأذان الأول")
-                } catch (e: Exception) { Log.e(TAG, "Error scheduling first azan", e) }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error scheduling first azan", e)
+                    HealthLog.error(context, "schedule", "الأذان الأول: ${e.message}")
+                }
             } else {
                 try {
                     alarmManager.cancel(PendingIntent.getBroadcast(
@@ -369,6 +378,7 @@ class MainActivity : ComponentActivity() {
                     ))
                 } catch (_: Exception) {}
             }
+            HealthLog.recordSchedule(context, scheduled.toString())
         }
 
         private fun buildAlarmCalendar(timeStr: String, prayerName: String, targetDate: Calendar): Calendar {

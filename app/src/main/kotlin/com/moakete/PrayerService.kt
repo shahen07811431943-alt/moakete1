@@ -205,7 +205,9 @@ class PrayerService : Service() {
                     else null
                 }
             }
-            audioUri?.let { playAzan(it, isSilentEnabled) }
+            if (audioUri != null) playAzan(audioUri, isSilentEnabled)
+            else HealthLog.error(this, "azan_no_audio",
+                "لا يوجد ملف صوت للمؤذن=$selectedMoazin (custom=${customUriString != null})")
         } else {
             Log.d(TAG, "Sound disabled — notification only")
             // إذا لا صوت ولا وضع صامت: أوقف الخدمة بعد ثانية
@@ -464,6 +466,7 @@ class PrayerService : Service() {
 
                 setOnErrorListener { _, what, extra ->
                     Log.e(TAG, "MediaPlayer error: what=$what extra=$extra")
+                    HealthLog.error(this@PrayerService, "azan_playback", "what=$what extra=$extra")
                     mediaPlayer?.release()
                     mediaPlayer = null
                     // إبلاغ شاشة القفل بالخطأ أيضاً
@@ -483,8 +486,10 @@ class PrayerService : Service() {
             }
 
             Log.d(TAG, "Started playing azan from: $uri")
+            HealthLog.event(this@PrayerService, "azan_started", uri.toString())
         } catch (e: Exception) {
             Log.e(TAG, "Error playing azan", e)
+            HealthLog.error(this@PrayerService, "azan_start", e.toString())
             stopForegroundCompat()
             stopSelf()
         }

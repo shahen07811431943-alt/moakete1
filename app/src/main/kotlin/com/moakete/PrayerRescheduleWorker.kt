@@ -53,9 +53,11 @@ class PrayerRescheduleWorker(
             MainActivity.scheduleAllPrayersForDate(applicationContext, Calendar.getInstance())
 
             Log.d(TAG, "Safety-net reschedule done — moved=$moved")
+            HealthLog.beat(applicationContext, "reschedule_ok")
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "Safety-net reschedule failed", e)
+            HealthLog.error(applicationContext, "reschedule", "فشلت إعادة الجدولة")
             Result.retry()
         }
     }

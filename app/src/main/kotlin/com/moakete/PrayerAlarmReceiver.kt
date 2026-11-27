@@ -28,6 +28,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
             Intent.ACTION_REBOOT,
             "android.intent.action.QUICKBOOT_POWERON" -> {
                 Log.d(TAG, "Device rebooted - rescheduling prayers for today")
+                HealthLog.event(context, "boot", intent.action ?: "")
                 // فحص الموقع بعد الإقلاع أيضاً
                 LocationAdjuster.refreshIfMoved(context)
                 MainActivity.scheduleAllPrayersForDate(context, Calendar.getInstance())
@@ -39,6 +40,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
         val prayerName = intent.getStringExtra("PRAYER_NAME") ?: "الصلاة"
         val prayerTime = intent.getStringExtra("PRAYER_TIME") ?: ""
         Log.d(TAG, "Prayer alarm triggered: $prayerName at $prayerTime")
+        HealthLog.alarmFired(context, prayerName)
 
         val serviceIntent = Intent(context, PrayerService::class.java).apply {
             putExtra("PRAYER_NAME", prayerName)
@@ -147,6 +149,7 @@ class TimezoneChangeReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_DATE_CHANGED -> {
                 Log.i("TZReceiver", "Time changed: ${intent.action}")
+                HealthLog.event(context, "time_changed", intent.action ?: "")
                 LocationAdjuster.refreshIfMoved(context)
                 MainActivity.scheduleAllPrayersForDate(context, Calendar.getInstance())
             }

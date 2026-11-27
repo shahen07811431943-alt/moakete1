@@ -91,6 +91,7 @@ fun SettingsScreen(
     onBrightnessChange: (Float) -> Unit,
     registrationInfo: RegistrationInfo?,
     registrationError: String? = null,
+    onOpenHealth: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context     = LocalContext.current
@@ -185,6 +186,20 @@ fun SettingsScreen(
                             color = TextDark.copy(alpha = 0.75f), fontSize = 14.sp
                         )
                     }
+                }
+            }
+
+            // ── زر تشخيص التطبيق (الأعطال والصلاحيات وحالة النظام) ──
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(CardColor.copy(alpha = 0.45f))
+                    .clickable { onOpenHealth() }.padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Build, null, tint = GoldColor, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("تشخيص التطبيق والأعطال", color = TextDark, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
