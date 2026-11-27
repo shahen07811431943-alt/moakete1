@@ -50,6 +50,8 @@ dependencies {
 
     // WorkManager: شبكة أمان لإعادة جدولة الأذانات تلقائياً بالخلفية
     implementation(libs.androidx.work.runtime.ktx)
+    // يحتاجه WorkManager.getWorkInfosForUniqueWork(...).get() في HealthChecksSystem
+    implementation("com.google.guava:guava:33.4.0-android")
 
     // Firebase: تسجيل الدخول بجوجل + قاعدة البيانات المشتركة (نظام المصدر الأساسي والعداد)
     implementation(platform(libs.firebase.bom))
