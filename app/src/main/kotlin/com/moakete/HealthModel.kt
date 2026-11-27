@@ -53,7 +53,7 @@ data class HealthReport(
                 lastGroup = c.group
             }
             sb.append(c.status.icon).append(' ').append(c.title)
-            if (c.detail.isNotBlank()) sb.append(" — ").append(c.detail.replace('\n', ' | '))
+            if (c.detail.isNotBlank()) sb.append(" — ").append(c.detail.replace("\n", " | "))
             sb.append('\n')
         }
 
