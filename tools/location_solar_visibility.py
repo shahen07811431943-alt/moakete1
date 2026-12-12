@@ -252,7 +252,7 @@ def main():
     abs_diffs = np.abs(diffs)
     terrain_diffs = np.array([r["terrain_minus_flat_seconds"] for r in rows], dtype=float)
     summary = {
-        "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon",
+        "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon at 0.25-degree azimuth spacing",
         "coordinates": {"latitude": LAT, "longitude": LON},
         "timezone": f"UTC{TZ_HOURS:+g}",
         "year_assumption": YEAR,
@@ -270,7 +270,7 @@ def main():
         "primary_near_field_exclusion_m": 300,
         "sensitivity_near_field_exclusions_m": list(MIN_RANGES_M),
         "first_sample_distance_m": STEP_M,
-        "near_field_note": "The first DEM sample is 30 m from the observer; sub-cell objects and structures are not resolved by SRTM."
+        "near_field_note": "The first DEM sample is 30 m from the observer; sub-cell objects and structures are not resolved by SRTM.",
         "terrain_vs_flat_model": {
             "mean_signed_terrain_minus_flat_seconds": round(float(np.mean(terrain_diffs)), 2),
             "mean_absolute_terrain_effect_seconds": round(float(np.mean(np.abs(terrain_diffs))), 2),
