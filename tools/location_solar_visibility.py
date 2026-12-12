@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Location-only solar visibility model: SPA + directional DEM horizon.
+
+This is a terrain-based geometric estimate, not direct optical observation.
+The 0-90 m near field is deliberately flagged as unresolved by 30 m DEM data.
+"""
+from __future__ import annotations
+
+import csv
+import gzip
+import json
+import math
+import re
+import urllib.request
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pvlib
+from scipy.ndimage import distance_transform_edt, median_filter
+from scipy.optimize import brentq
+
+LAT = 35.519485
+LON = 43.472756
+TZ_HOURS = 3
+YEAR = 2024  # Assumption: PrayerData.kt contains 366 days; source year is undocumented.
+MAX_RANGE_M = 45_000  # Entire 45 km circle fits inside the N35E043 SRTM tile.
+STEP_M = 30.0
+BEARING_STEP_DEG = 1.0
+MIN_RANGES_M = (90.0, 300.0, 1_000.0)
+OBSERVER_EYE_M = 1.7
+EARTH_RADIUS_M = 6_371_000.0
+REFRACTION_K = 0.13
+SOLAR_SEMIDIAMETER_DEG = 0.2666
+OUT = Path("location-solar-visibility-results")
+OUT.mkdir(exist_ok=True)
+
+
+def download_dem() -> tuple[np.ndarray, float, str]:
+    tile_lat, tile_lon = math.floor(LAT), math.floor(LON)
+    ns = "N" if tile_lat >= 0 else "S"
+    ew = "E" if tile_lon >= 0 else "W"
+    tile = f"{ns}{abs(tile_lat):02d}{ew}{abs(tile_lon):03d}"
+    url = f"https://elevation-tiles-prod.s3.amazonaws.com/skadi/{ns}{abs(tile_lat):02d}/{tile}.hgt.gz"
+    path = OUT / f"{tile}.hgt"
+    if not path.exists():
+        gz_path = OUT / f"{tile}.hgt.gz"
+        req = urllib.request.Request(url, headers={"User-Agent": "moaketei-location-solar-test/2.0"})
+        print(f"Downloading {tile} SRTM 1-arc-second DEM...")
+        with urllib.request.urlopen(req, timeout=180) as response, gz_path.open("wb") as dst:
+            dst.write(response.read())
+        with gzip.open(gz_path, "rb") as src, path.open("wb") as dst:
+            dst.write(src.read())
+        gz_path.unlink(missing_ok=True)
+    raw = np.fromfile(path, dtype=">i2")
+    side = math.isqrt(raw.size)
+    if side not in (1201, 3601) or side * side != raw.size:
+        raise RuntimeError(f"Unexpected SRTM HGT sample count: {raw.size}")
+    dem = raw.astype(np.float32).reshape((side, side))
+    spacing = 1.0 / (side - 1)
+    valid = dem != -32768
+    void_count = int((~valid).sum())
+    if not valid.any():
+        raise RuntimeError("DEM has no valid elevation samples")
+    if void_count:
+        nearest = distance_transform_edt(~valid, return_distances=False, return_indices=True)
+        dem[~valid] = dem[tuple(axis[~valid] for axis in nearest)]
+    return dem, spacing, tile
+
+
+def bilinear(dem: np.ndarray, spacing: float, lat: float, lon: float) -> float:
+    row = (math.floor(LAT) + 1.0 - lat) / spacing
+    col = (lon - math.floor(LON)) / spacing
+    if row < 0 or col < 0 or row >= dem.shape[0] - 1 or col >= dem.shape[1] - 1:
+        raise ValueError(f"Requested point outside DEM tile: {lat:.5f},{lon:.5f}")
+    r0, c0 = int(math.floor(row)), int(math.floor(col))
+    fr, fc = row - r0, col - c0
+    a = float(dem[r0, c0]) * (1 - fc) + float(dem[r0, c0 + 1]) * fc
+    b = float(dem[r0 + 1, c0]) * (1 - fc) + float(dem[r0 + 1, c0 + 1]) * fc
+    return a * (1 - fr) + b * fr
+
+
+def destination(lat_deg: float, lon_deg: float, bearing_deg: float, distance_m: float):
+    lat1, lon1, bearing = map(math.radians, (lat_deg, lon_deg, bearing_deg))
+    delta = distance_m / EARTH_RADIUS_M
+    lat2 = math.asin(math.sin(lat1) * math.cos(delta) +
+                     math.cos(lat1) * math.sin(delta) * math.cos(bearing))
+    lon2 = lon1 + math.atan2(math.sin(bearing) * math.sin(delta) * math.cos(lat1),
+                             math.cos(delta) - math.sin(lat1) * math.sin(lat2))
+    return math.degrees(lat2), math.degrees(lon2)
+
+
+def make_horizon_profiles(dem: np.ndarray, spacing: float, ground_m: float):
+    # Median filtering suppresses isolated one-cell spikes; it does not classify buildings.
+    smooth = median_filter(dem, size=3, mode="nearest")
+    distances = np.arange(MIN_RANGES_M[0], MAX_RANGE_M + STEP_M, STEP_M)
+    curvature = (1.0 - REFRACTION_K) * distances**2 / (2.0 * EARTH_RADIUS_M)
+    profiles = {r: np.full(360, -90.0, dtype=np.float32) for r in MIN_RANGES_M}
+    peak_distance = np.zeros(360, dtype=np.float32)
+    peak_height = np.zeros(360, dtype=np.float32)
+
+    for bearing in range(360):
+        heights = np.empty(distances.size, dtype=np.float32)
+        for i, distance in enumerate(distances):
+            lat, lon = destination(LAT, LON, bearing, float(distance))
+            heights[i] = bilinear(smooth, spacing, lat, lon)
+        apparent_relief = heights - (ground_m + OBSERVER_EYE_M) - curvature
+        angles = np.degrees(np.arctan2(apparent_relief, distances))
+        for minimum in MIN_RANGES_M:
+            selected = distances >= minimum
+            idx = int(np.argmax(np.where(selected, angles, -np.inf)))
+            profiles[minimum][bearing] = angles[idx]
+            if minimum == 300.0:
+                peak_distance[bearing] = distances[idx]
+                peak_height[bearing] = heights[idx]
+    return profiles, peak_distance, peak_height
+
+
+def horizon_at(profile: np.ndarray, azimuth: float) -> float:
+    a = azimuth % 360.0
+    lo = int(math.floor(a))
+    frac = a - lo
+    hi = (lo + 1) % 360
+    return float(profile[lo] * (1.0 - frac) + profile[hi] * frac)
+
+
+def solar_values(instant: datetime, altitude_m: float):
+    pressure = float(pvlib.atmosphere.alt2pres(altitude_m))
+    sp = pvlib.solarposition.get_solarposition(
+        pd.DatetimeIndex([instant]), latitude=LAT, longitude=LON,
+        altitude=altitude_m, pressure=pressure, temperature=15.0,
+        method="nrel_numpy",
+    )
+    return float(sp["apparent_elevation"].iloc[0]), float(sp["azimuth"].iloc[0])
+
+
+def crossing(day: date, profile: np.ndarray, altitude_m: float) -> datetime:
+    midnight_utc = datetime.combine(day, time(0, 0), tzinfo=timezone.utc) - timedelta(hours=TZ_HOURS)
+
+    def f(minutes: float) -> float:
+        instant = midnight_utc + timedelta(minutes=minutes)
+        elevation, azimuth = solar_values(instant, altitude_m)
+        return elevation + SOLAR_SEMIDIAMETER_DEG - horizon_at(profile, azimuth)
+
+    left, right = 120.0, 600.0
+    fl, fr = f(left), f(right)
+    if not (fl < 0.0 <= fr):
+        grid = np.arange(0.0, 721.0, 5.0)
+        vals = [f(float(m)) for m in grid]
+        bracket = next(((float(grid[i]), float(grid[i + 1]))
+                        for i in range(len(grid) - 1) if vals[i] < 0 <= vals[i + 1]), None)
+        if bracket is None:
+            raise RuntimeError(f"No sunrise crossing found for {day}")
+        left, right = bracket
+    minutes = brentq(f, left, right, xtol=0.05)
+    return midnight_utc + timedelta(minutes=float(minutes))
+
+
+def parse_table(path: Path) -> dict[date, str]:
+    source = path.read_text(encoding="utf-8")
+    result: dict[date, str] = {}
+    months = re.findall(r"val\s+month(\d+)\s*=\s*arrayOf\((.*?)\n\)", source, re.S)
+    if len(months) != 12:
+        raise RuntimeError(f"Expected 12 month arrays, found {len(months)}")
+    for month_text, body in months:
+        month = int(month_text)
+        vals = re.findall(r'"(\d{2}:\d{2})"', body)
+        if len(vals) % 6:
+            raise RuntimeError(f"Month {month} has incomplete rows")
+        for day_number, offset in enumerate(range(0, len(vals), 6), start=1):
+            result[date(YEAR, month, day_number)] = vals[offset + 1]
+    if len(result) != 366:
+        raise RuntimeError(f"Expected 366 dates, parsed {len(result)}")
+    return result
+
+
+def local_string(instant: datetime) -> str:
+    return (instant + timedelta(hours=TZ_HOURS)).strftime("%H:%M:%S")
+
+
+def main():
+    table_path = Path("app/src/main/kotlin/com/moakete/PrayerData.kt")
+    if not table_path.exists():
+        raise FileNotFoundError(table_path)
+    table = parse_table(table_path)
+    dem, spacing, tile = download_dem()
+    ground = bilinear(dem, spacing, LAT, LON)
+    print(f"Site={LAT},{LON}; DEM ground={ground:.2f}m; eye height={OBSERVER_EYE_M}m; tile={tile}")
+    profiles, peak_dist, peak_height = make_horizon_profiles(dem, spacing, ground)
+
+    with (OUT / "horizon_profile_360deg.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["bearing_deg", "horizon_min90_deg", "horizon_min300_deg",
+                         "horizon_min1000_deg", "peak_distance_min300_m", "peak_elevation_m"])
+        for bearing in range(360):
+            writer.writerow([bearing, *[round(float(profiles[r][bearing]), 5) for r in MIN_RANGES_M],
+                             round(float(peak_dist[bearing]), 1), round(float(peak_height[bearing]), 1)])
+
+    rows = []
+    for day, table_time in sorted(table.items()):
+        estimates = {r: crossing(day, profiles[r], ground) for r in MIN_RANGES_M}
+        _, az = solar_values(estimates[300.0], ground)
+        table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
+        record = {
+            "date": day.isoformat(),
+            "table_sunrise_minute": table_time,
+            "solar_azimuth_deg": round(az, 3),
+            "sunrise_horizon_90m": local_string(estimates[90.0]),
+            "sunrise_horizon_300m": local_string(estimates[300.0]),
+            "sunrise_horizon_1000m": local_string(estimates[1000.0]),
+            "table_minus_300m_seconds": int(round((table_sec - (
+                (estimates[300.0] + timedelta(hours=TZ_HOURS)).hour * 3600 +
+                (estimates[300.0] + timedelta(hours=TZ_HOURS)).minute * 60 +
+                (estimates[300.0] + timedelta(hours=TZ_HOURS)).second)))),
+            "horizon_300m_deg": round(horizon_at(profiles[300.0], az), 5),
+        }
+        rows.append(record)
+
+    with (OUT / "daily_location_sunrise.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    diffs = np.array([r["table_minus_300m_seconds"] for r in rows], dtype=float)
+    abs_diffs = np.abs(diffs)
+    summary = {
+        "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon",
+        "coordinates": {"latitude": LAT, "longitude": LON},
+        "timezone": "UTC+03:00",
+        "year_assumption": YEAR,
+        "days_compared": len(rows),
+        "dem": "SRTM 1-arc-second HGT (~30m), 3x3 median filtered",
+        "dem_tile": tile,
+        "site_ground_elevation_m": round(ground, 2),
+        "observer_eye_height_m": OBSERVER_EYE_M,
+        "horizon_directions": 360,
+        "ray_step_m": STEP_M,
+        "maximum_range_km": MAX_RANGE_M / 1000,
+        "effective_earth_refraction_k": REFRACTION_K,
+        "primary_near_field_exclusion_m": 300,
+        "sensitivity_near_field_exclusions_m": list(MIN_RANGES_M),
+        "table_vs_300m_model": {
+            "mean_signed_table_minus_model_seconds": round(float(np.mean(diffs)), 2),
+            "mean_absolute_error_seconds": round(float(np.mean(abs_diffs)), 2),
+            "median_absolute_error_seconds": round(float(np.median(abs_diffs)), 2),
+            "p95_absolute_error_seconds": round(float(np.percentile(abs_diffs, 95)), 2),
+            "max_absolute_error_seconds": round(float(np.max(abs_diffs)), 2),
+        },
+        "limitations": [
+            "This is a location-based geometric estimate, not direct optical observation.",
+            "The 300m near-field exclusion is a DEM-noise safeguard, not proof that no nearby object blocks the Sun.",
+            "SRTM 30m data cannot reliably classify a building versus a hill or tree; no building footprints or LiDAR were used.",
+            "Cloud, dust, fog and actual momentary atmospheric refraction are not observed.",
+            "Only the N35E043 tile is used; the 45km radius fits within this tile for this reference location.",
+            "The source year of the 366-row historical table is undocumented; 2024 is an explicit leap-year assumption.",
+            "The historical table is minute-resolution and its visual observation conditions are not documented."
+        ],
+        "validation_status": "automated computational test only; not field validated"
+    }
+    (OUT / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(f"Generated {len(rows)} daily estimates and 360 horizon bearings.")
+
+
+if __name__ == "__main__":
+    main()
