@@ -130,7 +130,7 @@ def make_horizon_profiles(dems: dict[tuple[int, int], np.ndarray], spacing: floa
         for minimum in MIN_RANGES_M:
             selected = distances >= minimum
             idx = int(np.argmax(np.where(selected, angles, -np.inf)))
-            profiles[minimum][bearing] = angles[idx]
+            profiles[minimum][bearing_index] = angles[idx]
             if minimum == 300.0:
                 peak_distance[bearing_index] = distances[idx]
                 peak_height[bearing_index] = heights[idx]
@@ -254,7 +254,7 @@ def main():
     summary = {
         "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon",
         "coordinates": {"latitude": LAT, "longitude": LON},
-        "timezone": "UTC+03:00",
+        "timezone": f"UTC{TZ_HOURS:+g}",
         "year_assumption": YEAR,
         "days_compared": len(rows),
         "dem": "SRTM 1-arc-second HGT (~30m), 3x3 median filtered",
