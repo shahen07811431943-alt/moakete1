@@ -28,8 +28,8 @@ TZ_HOURS = float(os.getenv("SOLAR_TZ_HOURS", "3"))
 YEAR = int(os.getenv("SOLAR_YEAR", "2024"))  # Assumption: PrayerData.kt contains 366 days; source year is undocumented.
 MAX_RANGE_M = 45_000  # Entire 45 km circle fits inside the N35E043 SRTM tile.
 STEP_M = 30.0
-BEARING_STEP_DEG = 1.0
-MIN_RANGES_M = (90.0, 300.0, 1_000.0)
+BEARING_STEP_DEG = 0.25  # Four bearings per degree; ~196 m cross-track at 45 km.
+MIN_RANGES_M = (30.0, 90.0, 300.0, 500.0, 1_000.0)
 OBSERVER_EYE_M = 1.7
 EARTH_RADIUS_M = 6_371_000.0
 REFRACTION_K = 0.13
@@ -114,11 +114,13 @@ def make_horizon_profiles(dems: dict[tuple[int, int], np.ndarray], spacing: floa
     smooth = {key: median_filter(dem, size=3, mode="nearest") for key, dem in dems.items()}
     distances = np.arange(MIN_RANGES_M[0], MAX_RANGE_M + STEP_M, STEP_M)
     curvature = (1.0 - REFRACTION_K) * distances**2 / (2.0 * EARTH_RADIUS_M)
-    profiles = {r: np.full(360, -90.0, dtype=np.float32) for r in MIN_RANGES_M}
-    peak_distance = np.zeros(360, dtype=np.float32)
-    peak_height = np.zeros(360, dtype=np.float32)
+    bearing_count = int(round(360.0 / BEARING_STEP_DEG))
+    profiles = {r: np.full(bearing_count, -90.0, dtype=np.float32) for r in MIN_RANGES_M}
+    peak_distance = np.zeros(bearing_count, dtype=np.float32)
+    peak_height = np.zeros(bearing_count, dtype=np.float32)
 
-    for bearing in range(360):
+    for bearing_index in range(bearing_count):
+        bearing = bearing_index * BEARING_STEP_DEG
         heights = np.empty(distances.size, dtype=np.float32)
         for i, distance in enumerate(distances):
             lat, lon = destination(LAT, LON, bearing, float(distance))
@@ -130,16 +132,16 @@ def make_horizon_profiles(dems: dict[tuple[int, int], np.ndarray], spacing: floa
             idx = int(np.argmax(np.where(selected, angles, -np.inf)))
             profiles[minimum][bearing] = angles[idx]
             if minimum == 300.0:
-                peak_distance[bearing] = distances[idx]
-                peak_height[bearing] = heights[idx]
+                peak_distance[bearing_index] = distances[idx]
+                peak_height[bearing_index] = heights[idx]
     return profiles, peak_distance, peak_height
 
 
 def horizon_at(profile: np.ndarray, azimuth: float) -> float:
-    a = azimuth % 360.0
-    lo = int(math.floor(a))
-    frac = a - lo
-    hi = (lo + 1) % 360
+    a = (azimuth % 360.0) / BEARING_STEP_DEG
+    lo = int(math.floor(a)) % len(profile)
+    frac = a - math.floor(a)
+    hi = (lo + 1) % len(profile)
     return float(profile[lo] * (1.0 - frac) + profile[hi] * frac)
 
 
@@ -209,14 +211,15 @@ def main():
 
     with (OUT / "horizon_profile_360deg.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["bearing_deg", "horizon_min90_deg", "horizon_min300_deg",
-                         "horizon_min1000_deg", "peak_distance_min300_m", "peak_elevation_m"])
-        for bearing in range(360):
-            writer.writerow([bearing, *[round(float(profiles[r][bearing]), 5) for r in MIN_RANGES_M],
-                             round(float(peak_dist[bearing]), 1), round(float(peak_height[bearing]), 1)])
+        writer.writerow(["bearing_deg", *[f"horizon_min{int(r)}m_deg" for r in MIN_RANGES_M],
+                         "peak_distance_min300_m", "peak_elevation_m"])
+        for bearing_index in range(len(peak_dist)):
+            bearing = bearing_index * BEARING_STEP_DEG
+            writer.writerow([round(bearing, 2), *[round(float(profiles[r][bearing_index]), 5) for r in MIN_RANGES_M],
+                             round(float(peak_dist[bearing_index]), 1), round(float(peak_height[bearing_index]), 1)])
 
     rows = []
-    flat_profile = np.zeros(360, dtype=np.float32)
+    flat_profile = np.zeros(int(round(360.0 / BEARING_STEP_DEG)), dtype=np.float32)
     for day, table_time in sorted(table.items()):
         estimates = {r: crossing(day, profiles[r], ground) for r in MIN_RANGES_M}
         flat_sunrise = crossing(day, flat_profile, ground)
@@ -258,12 +261,16 @@ def main():
         "dem_tile": tile,
         "site_ground_elevation_m": round(ground, 2),
         "observer_eye_height_m": OBSERVER_EYE_M,
-        "horizon_directions": 360,
+        "horizon_directions": int(round(360.0 / BEARING_STEP_DEG)),
+        "horizon_angular_step_deg": BEARING_STEP_DEG,
+        "horizon_cross_track_at_45km_m": round(2 * math.pi * MAX_RANGE_M / (360.0 / BEARING_STEP_DEG), 1),
         "ray_step_m": STEP_M,
         "maximum_range_km": MAX_RANGE_M / 1000,
         "effective_earth_refraction_k": REFRACTION_K,
         "primary_near_field_exclusion_m": 300,
         "sensitivity_near_field_exclusions_m": list(MIN_RANGES_M),
+        "first_sample_distance_m": STEP_M,
+        "near_field_note": "The first DEM sample is 30 m from the observer; sub-cell objects and structures are not resolved by SRTM."
         "terrain_vs_flat_model": {
             "mean_signed_terrain_minus_flat_seconds": round(float(np.mean(terrain_diffs)), 2),
             "mean_absolute_terrain_effect_seconds": round(float(np.mean(np.abs(terrain_diffs))), 2),
@@ -278,7 +285,7 @@ def main():
         },
         "limitations": [
             "This is a location-based geometric estimate, not direct optical observation.",
-            "The 300m near-field exclusion is a DEM-noise safeguard, not proof that no nearby object blocks the Sun.",
+            "Near-field sensitivity is reported at 30, 90, 300, 500 and 1000 m; the first DEM sample is 30 m and sub-cell objects remain unresolved.",
             "SRTM 30m data cannot reliably classify a building versus a hill or tree; no building footprints or LiDAR were used.",
             "Cloud, dust, fog and actual momentary atmospheric refraction are not observed.",
             "All one-degree SRTM tiles intersecting the configured 45km radius are loaded dynamically.",
