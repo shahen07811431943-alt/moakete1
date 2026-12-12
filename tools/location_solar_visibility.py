@@ -224,6 +224,80 @@ def local_string(instant: datetime) -> str:
     return (instant + timedelta(hours=TZ_HOURS)).strftime("%H:%M:%S")
 
 
+def calibration_features(record: dict) -> list[float]:
+    """Season/geometry features for a first-site observational residual model."""
+    day = date.fromisoformat(record["date"])
+    doy = day.timetuple().tm_yday
+    declination = math.radians(23.4392911) * math.sin(
+        2.0 * math.pi * (284.0 + doy) / 365.2422
+    )
+    latitude = math.radians(LAT)
+    cos_hour = -math.tan(latitude) * math.tan(declination)
+    if cos_hour <= -1.0:
+        daylight_hours = 24.0
+    elif cos_hour >= 1.0:
+        daylight_hours = 0.0
+    else:
+        daylight_hours = 24.0 * math.acos(cos_hour) / math.pi
+    azimuth = math.radians(float(record["solar_azimuth_deg"]))
+    horizon = float(record["horizon_300m_deg"])
+    return [
+        1.0, math.sin(declination), math.cos(declination),
+        math.sin(2.0 * declination), math.cos(2.0 * declination),
+        daylight_hours / 24.0, horizon, math.sin(azimuth), math.cos(azimuth),
+    ]
+
+
+def train_observation_calibration(rows: list[dict]) -> dict:
+    """Fit observed-minus-terrain residuals; report leave-one-month-out validation."""
+    feature_names = [
+        "intercept", "sin_declination", "cos_declination",
+        "sin_2_declination", "cos_2_declination", "daylight_fraction",
+        "directional_horizon_angle_deg", "sin_sunrise_azimuth", "cos_sunrise_azimuth",
+    ]
+    x = np.asarray([calibration_features(row) for row in rows], dtype=float)
+    y = np.asarray([float(row["table_minus_300m_seconds"]) for row in rows], dtype=float)
+    months = np.asarray([date.fromisoformat(row["date"]).month for row in rows])
+    cv_prediction = np.full(y.shape, np.nan, dtype=float)
+    for month in range(1, 13):
+        test = months == month
+        train = ~test
+        if int(train.sum()) < x.shape[1]:
+            continue
+        coefficients, *_ = np.linalg.lstsq(x[train], y[train], rcond=None)
+        cv_prediction[test] = x[test] @ coefficients
+    valid = np.isfinite(cv_prediction)
+    if not valid.all():
+        raise RuntimeError("Leave-one-month-out calibration did not predict every day")
+    coefficients, *_ = np.linalg.lstsq(x, y, rcond=None)
+    corrected_errors = y - cv_prediction
+    baseline_mae = float(np.mean(np.abs(y)))
+    calibrated_cv_mae = float(np.mean(np.abs(corrected_errors)))
+    output_rows = []
+    for i, row in enumerate(rows):
+        output_rows.append({
+            "date": row["date"],
+            "observed_minus_terrain_model_seconds": round(float(y[i]), 2),
+            "cross_validated_learned_correction_seconds": round(float(cv_prediction[i]), 2),
+            "cross_validated_residual_after_correction_seconds": round(float(corrected_errors[i]), 2),
+        })
+    with (OUT / "observation_calibration_cv.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(output_rows[0]))
+        writer.writeheader()
+        writer.writerows(output_rows)
+    return {
+        "method": "ordinary least squares; leave-one-month-out cross-validation",
+        "training_site_only": {"latitude": LAT, "longitude": LON, "ground_elevation_m": float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M.strip() else None},
+        "training_days": int(len(rows)),
+        "features": feature_names,
+        "coefficients": [round(float(value), 8) for value in coefficients],
+        "baseline_mae_seconds": round(baseline_mae, 2),
+        "leave_one_month_out_calibrated_mae_seconds": round(calibrated_cv_mae, 2),
+        "mae_improvement_seconds": round(baseline_mae - calibrated_cv_mae, 2),
+        "interpretation": "A first-site seasonal/geometric residual calibration. It is not proof of global transfer; validate on independent sites before using it there.",
+    }
+
+
 def main():
     table_path = Path("app/src/main/kotlin/com/moakete/PrayerData.kt")
     if not table_path.exists():
@@ -281,6 +355,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
+    observation_calibration = train_observation_calibration(rows)
     diffs = np.array([r["table_minus_300m_seconds"] for r in rows], dtype=float)
     abs_diffs = np.abs(diffs)
     terrain_diffs = np.array([r["terrain_minus_flat_seconds"] for r in rows], dtype=float)
@@ -291,6 +366,7 @@ def main():
         "calendar_mapping_year": YEAR,
         "observation_years": "unknown; no synthetic 20-year date window is assumed",
         "days_compared": len(rows),
+        "observation_calibration": observation_calibration,
         "dem": "SRTM 1-arc-second HGT (~30m), 3x3 median filtered",
         "dem_tile": tile,
         "site_ground_elevation_m": round(ground, 2),
