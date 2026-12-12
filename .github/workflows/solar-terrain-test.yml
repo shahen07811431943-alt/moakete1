@@ -1,3 +1,4 @@
+# Test workflow for solar/terrain comparison; dependency file is committed alongside this workflow.
 name: Solar Terrain Ray-Tracing Test
 
 on:
