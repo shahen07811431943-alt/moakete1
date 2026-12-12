@@ -1,4 +1,5 @@
 name: Location-Based Solar Visibility Test
+# Runs the persistent-visibility terrain model and compares it with the historical observation table.
 
 on:
   workflow_dispatch:
