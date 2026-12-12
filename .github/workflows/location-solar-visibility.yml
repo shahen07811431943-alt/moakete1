@@ -1,0 +1,41 @@
+name: Location-Based Solar Visibility Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "test/solar-terrain-raytrace"
+    paths:
+      - ".github/workflows/location-solar-visibility.yml"
+      - "tools/location_solar_visibility.py"
+      - "app/src/main/kotlin/com/moakete/PrayerData.kt"
+
+permissions:
+  contents: read
+
+jobs:
+  location-solar-visibility:
+    name: SPA + 360-degree terrain horizon
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout test branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install scientific dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r tools/solar-terrain-requirements.txt
+      - name: Run location-only solar visibility calculation
+        run: python tools/location_solar_visibility.py
+      - name: Upload location solar visibility report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: location-solar-visibility-report
+          path: location-solar-visibility-results/
+          if-no-files-found: warn
+          retention-days: 30
