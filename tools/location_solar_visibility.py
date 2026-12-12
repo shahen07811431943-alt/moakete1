@@ -22,10 +22,11 @@ import pvlib
 from scipy.ndimage import distance_transform_edt, median_filter
 from scipy.optimize import brentq
 
-LAT = float(os.getenv("SOLAR_LAT", "35.519485"))
-LON = float(os.getenv("SOLAR_LON", "43.472756"))
+LAT = float(os.getenv("SOLAR_LAT", "35.520968"))
+LON = float(os.getenv("SOLAR_LON", "43.472522"))
 TZ_HOURS = float(os.getenv("SOLAR_TZ_HOURS", "3"))
-YEAR = int(os.getenv("SOLAR_YEAR", "2024"))  # Assumption: PrayerData.kt contains 366 days; source year is undocumented.
+YEAR = int(os.getenv("SOLAR_YEAR", "2024"))  # Calendar mapping only; source observation years are undocumented.
+GROUND_ELEVATION_OVERRIDE_M = os.getenv("SOLAR_GROUND_ELEVATION_M", "220")
 MAX_RANGE_M = 45_000  # Entire 45 km circle fits inside the N35E043 SRTM tile.
 STEP_M = 30.0
 BEARING_STEP_DEG = 0.25  # Four bearings per degree; ~196 m cross-track at 45 km.
@@ -164,7 +165,7 @@ def sunrise_crossings(day: date, profile: np.ndarray, altitude_m: float) -> tupl
     The 30-second scan is refined to sub-second precision with Brent's method.
     """
     midnight_utc = datetime.combine(day, time(0, 0), tzinfo=timezone.utc) - timedelta(hours=TZ_HOURS)
-    sample_seconds = 30
+    sample_seconds = 5
     timestamps = pd.date_range(start=midnight_utc, periods=(12 * 3600 // sample_seconds) + 1,
                                freq=f"{sample_seconds}s")
     pressure = float(pvlib.atmosphere.alt2pres(altitude_m))
@@ -229,8 +230,9 @@ def main():
         raise FileNotFoundError(table_path)
     table = parse_table(table_path)
     dems, spacing, tile = download_dem()
-    ground = bilinear(dems, spacing, LAT, LON)
-    print(f"Site={LAT},{LON}; DEM ground={ground:.2f}m; eye height={OBSERVER_EYE_M}m; tiles={tile}; year={YEAR}; timezone=UTC{TZ_HOURS:+g}")
+    dem_ground = bilinear(dems, spacing, LAT, LON)
+    ground = float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M.strip() else dem_ground
+    print(f"Site={LAT},{LON}; supplied ground={ground:.2f}m; DEM sample={dem_ground:.2f}m; eye height={OBSERVER_EYE_M}m; tiles={tile}; year={YEAR}; timezone=UTC{TZ_HOURS:+g}")
     profiles, peak_dist, peak_height = make_horizon_profiles(dems, spacing, ground)
 
     with (OUT / "horizon_profile_360deg.csv").open("w", newline="", encoding="utf-8") as f:
@@ -282,80 +284,18 @@ def main():
     diffs = np.array([r["table_minus_300m_seconds"] for r in rows], dtype=float)
     abs_diffs = np.abs(diffs)
     terrain_diffs = np.array([r["terrain_minus_flat_seconds"] for r in rows], dtype=float)
-    # The table is believed to summarize roughly 20 observation years completed
-    # around 2016. Test an approximate 1996-2015 window rather than pretending
-    # the 366 rows identify one leap year. Feb 29 is included only in leap years.
-    observation_years = list(range(1996, 2016))
-    yearly_diagnostics = []
-    daily_model_samples = {(m, d): [] for m, d in
-                           sorted({(day.month, day.day) for day in table})}
-    for candidate_year in observation_years:
-        year_diffs = []
-        for (month, day_number), table_time in sorted(
-                [((d.month, d.day), t) for d, t in table.items()]):
-            try:
-                candidate_day = date(candidate_year, month, day_number)
-            except ValueError:
-                continue
-            estimate = crossing(candidate_day, profiles[300.0], ground)
-            local_estimate = estimate + timedelta(hours=TZ_HOURS)
-            estimate_sec = (local_estimate.hour * 3600 +
-                            local_estimate.minute * 60 +
-                            local_estimate.second)
-            daily_model_samples[(month, day_number)].append(estimate_sec)
-            table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
-            delta = (table_sec - estimate_sec + 43200) % 86400 - 43200
-            year_diffs.append(delta)
-        abs_year = np.abs(np.asarray(year_diffs, dtype=float))
-        yearly_diagnostics.append({
-            "candidate_year": candidate_year,
-            "days_compared": len(year_diffs),
-            "mean_signed_table_minus_model_seconds": round(float(np.mean(year_diffs)), 2),
-            "mean_absolute_error_seconds": round(float(np.mean(abs_year)), 2),
-            "median_absolute_error_seconds": round(float(np.median(abs_year)), 2),
-            "p95_absolute_error_seconds": round(float(np.percentile(abs_year, 95)), 2),
-        })
-    climatology_rows = []
-    for (month, day_number), samples in sorted(daily_model_samples.items()):
-        if not samples:
-            continue
-        table_time = next(t for d, t in table.items()
-                          if d.month == month and d.day == day_number)
-        mean_sec = float(np.mean(samples))
-        table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
-        delta = (table_sec - mean_sec + 43200) % 86400 - 43200
-        mean_clock = int(round(mean_sec)) % 86400
-        climatology_rows.append({
-            "month_day": f"{month:02d}-{day_number:02d}",
-            "table_sunrise": table_time,
-            "20yr_mean_model_sunrise": f"{mean_clock // 3600:02d}:{(mean_clock % 3600) // 60:02d}:{mean_clock % 60:02d}",
-            "model_std_dev_seconds": round(float(np.std(samples)), 2),
-            "table_minus_20yr_mean_seconds": round(delta, 2),
-        })
-    climatology_diffs = np.asarray(
-        [row["table_minus_20yr_mean_seconds"] for row in climatology_rows],
-        dtype=float)
-    with (OUT / "year_sensitivity.csv").open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(yearly_diagnostics[0]))
-        writer.writeheader()
-        writer.writerows(yearly_diagnostics)
-    with (OUT / "20yr_climatology_comparison.csv").open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(climatology_rows[0]))
-        writer.writeheader()
-        writer.writerows(climatology_rows)
-
     summary = {
         "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon at 0.25-degree azimuth spacing + persistent-visibility last-crossing rule",
         "coordinates": {"latitude": LAT, "longitude": LON},
         "timezone": f"UTC{TZ_HOURS:+g}",
-        "year_assumption": YEAR,
-        "historical_observation_window_assumption": "1996-2015 (approximate 20-year window inferred from user description; not independently verified)",
-        "yearly_diagnostics": yearly_diagnostics,
-        "20yr_climatology_vs_table": {"mean_absolute_error_seconds": round(float(np.mean(np.abs(climatology_diffs))), 2), "mean_signed_table_minus_model_seconds": round(float(np.mean(climatology_diffs)), 2)},
+        "calendar_mapping_year": YEAR,
+        "observation_years": "unknown; no synthetic 20-year date window is assumed",
         "days_compared": len(rows),
         "dem": "SRTM 1-arc-second HGT (~30m), 3x3 median filtered",
         "dem_tile": tile,
         "site_ground_elevation_m": round(ground, 2),
+        "site_dem_sample_elevation_m": round(dem_ground, 2),
+        "site_ground_elevation_source": "user-provided reference elevation" if GROUND_ELEVATION_OVERRIDE_M.strip() else "SRTM DEM sample",
         "observer_eye_height_m": OBSERVER_EYE_M,
         "horizon_directions": int(round(360.0 / BEARING_STEP_DEG)),
         "horizon_angular_step_deg": BEARING_STEP_DEG,
@@ -369,7 +309,7 @@ def main():
         "near_field_note": "The first DEM sample is 30 m from the observer; sub-cell objects and structures are not resolved by SRTM.",
         "sunrise_permanent_visibility_rule": {
             "definition": "Use the last rising crossing of the solar upper limb above the directional terrain horizon before local noon; earlier appearances followed by re-obscuration are rejected.",
-            "scan_resolution_seconds": 30,
+            "scan_resolution_seconds": 5,
             "root_refinement": "Brent solver to 0.05-second tolerance",
             "mean_first_to_permanent_delay_seconds": round(float(np.mean(first_to_permanent_delays)), 2),
             "max_first_to_permanent_delay_seconds": round(float(np.max(first_to_permanent_delays)), 2),
@@ -393,7 +333,7 @@ def main():
             "SRTM 30m data cannot reliably classify a building versus a hill or tree; no building footprints or LiDAR were used.",
             "Cloud, dust, fog and actual momentary atmospheric refraction are not observed.",
             "All one-degree SRTM tiles intersecting the configured 45km radius are loaded dynamically.",
-            "The table is understood to summarize roughly 20 years of observation completed around 2016. The 1996-2015 window is an approximation only; exact observation years and aggregation method remain unverified. See year_sensitivity.csv and 20yr_climatology_comparison.csv.",
+            "The source observation years and aggregation method are undocumented; no assumed 1996-2015 date window is used.",
             "The historical table is minute-resolution and its visual observation conditions are not documented.",
             "The last-crossing rule is a terrain-DEM proxy for persistent naked-eye visibility, not an optical observation; local buildings, trees, weather and variable refraction remain unresolved."
         ],
