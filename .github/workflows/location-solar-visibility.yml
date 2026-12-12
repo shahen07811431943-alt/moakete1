@@ -7,20 +7,25 @@ on:
       latitude:
         description: "Observer latitude (decimal degrees)"
         required: false
-        default: "35.519485"
+        default: "35.520968"
         type: string
       longitude:
         description: "Observer longitude (decimal degrees)"
         required: false
-        default: "43.472756"
+        default: "43.472522"
         type: string
       timezone_hours:
         description: "Local UTC offset in hours"
         required: false
         default: "3"
         type: string
+      ground_elevation_m:
+        description: "Known observer ground elevation above mean sea level (metres)"
+        required: false
+        default: "220"
+        type: string
       year:
-        description: "Test year (2024 is the current historical-table assumption)"
+        description: "Calendar year used to map the 366-row reference table"
         required: false
         default: "2024"
         type: string
@@ -30,6 +35,7 @@ on:
     paths:
       - ".github/workflows/location-solar-visibility.yml"
       - "tools/location_solar_visibility.py"
+      - "tools/solar-terrain-requirements.txt"
       - "app/src/main/kotlin/com/moakete/PrayerData.kt"
 
 permissions:
@@ -41,9 +47,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      SOLAR_LAT: ${{ github.event.inputs.latitude || '35.519485' }}
-      SOLAR_LON: ${{ github.event.inputs.longitude || '43.472756' }}
+      SOLAR_LAT: ${{ github.event.inputs.latitude || '35.520968' }}
+      SOLAR_LON: ${{ github.event.inputs.longitude || '43.472522' }}
       SOLAR_TZ_HOURS: ${{ github.event.inputs.timezone_hours || '3' }}
+      SOLAR_GROUND_ELEVATION_M: ${{ github.event.inputs.ground_elevation_m || '220' }}
       SOLAR_YEAR: ${{ github.event.inputs.year || '2024' }}
     steps:
       - name: Checkout test branch
