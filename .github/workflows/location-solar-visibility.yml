@@ -40,10 +40,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      SOLAR_LAT: \${{ github.event.inputs.latitude || '35.519485' }}
-      SOLAR_LON: \${{ github.event.inputs.longitude || '43.472756' }}
-      SOLAR_TZ_HOURS: \${{ github.event.inputs.timezone_hours || '3' }}
-      SOLAR_YEAR: \${{ github.event.inputs.year || '2024' }}
+      SOLAR_LAT: ${{ github.event.inputs.latitude || '35.519485' }}
+      SOLAR_LON: ${{ github.event.inputs.longitude || '43.472756' }}
+      SOLAR_TZ_HOURS: ${{ github.event.inputs.timezone_hours || '3' }}
+      SOLAR_YEAR: ${{ github.event.inputs.year || '2024' }}
     steps:
       - name: Checkout test branch
         uses: actions/checkout@v4
