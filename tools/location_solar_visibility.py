@@ -248,6 +248,15 @@ def calibration_features(record: dict) -> list[float]:
     ]
 
 
+def predict_observation_correction(record: dict, coefficients: list[float]) -> float:
+    """Apply learned seasonal/geometric residual coefficients to a site/date feature row."""
+    features = np.asarray(calibration_features(record), dtype=float)
+    weights = np.asarray(coefficients, dtype=float)
+    if weights.shape != features.shape:
+        raise ValueError(f"Expected {features.size} calibration coefficients, got {weights.size}")
+    return float(features @ weights)
+
+
 def train_observation_calibration(rows: list[dict]) -> dict:
     """Fit observed-minus-terrain residuals; report leave-one-month-out validation."""
     feature_names = [
