@@ -251,11 +251,43 @@ def main():
     diffs = np.array([r["table_minus_300m_seconds"] for r in rows], dtype=float)
     abs_diffs = np.abs(diffs)
     terrain_diffs = np.array([r["terrain_minus_flat_seconds"] for r in rows], dtype=float)
+    # Diagnostic: the 366-row table proves a leap-year calendar, but not that its
+    # source year was 2024. Compare plausible leap years without changing the model.
+    year_diagnostics = []
+    for candidate_year in range(2000, 2041, 4):
+        if candidate_year % 100 == 0 and candidate_year % 400 != 0:
+            continue
+        candidate_diffs = []
+        for original_day, table_time in sorted(table.items()):
+            candidate_day = date(candidate_year, original_day.month, original_day.day)
+            estimate = crossing(candidate_day, profiles[300.0], ground)
+            local_estimate = estimate + timedelta(hours=TZ_HOURS)
+            estimate_sec = local_estimate.hour * 3600 + local_estimate.minute * 60 + local_estimate.second
+            table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
+            delta = table_sec - estimate_sec
+            # Compare circular clock time so midnight wrap cannot create a false large residual.
+            delta = (delta + 43200) % 86400 - 43200
+            candidate_diffs.append(delta)
+        abs_candidate = np.abs(np.asarray(candidate_diffs, dtype=float))
+        year_diagnostics.append({
+            "candidate_leap_year": candidate_year,
+            "mean_signed_table_minus_model_seconds": round(float(np.mean(candidate_diffs)), 2),
+            "mean_absolute_error_seconds": round(float(np.mean(abs_candidate)), 2),
+            "median_absolute_error_seconds": round(float(np.median(abs_candidate)), 2),
+            "p95_absolute_error_seconds": round(float(np.percentile(abs_candidate, 95)), 2),
+            "max_absolute_error_seconds": round(float(np.max(abs_candidate)), 2),
+        })
+    year_diagnostics.sort(key=lambda item: item["mean_absolute_error_seconds"])
+    with (OUT / "year_sensitivity.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(year_diagnostics[0]))
+        writer.writeheader()
+        writer.writerows(year_diagnostics)
+
     summary = {
         "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon at 0.25-degree azimuth spacing",
         "coordinates": {"latitude": LAT, "longitude": LON},
         "timezone": f"UTC{TZ_HOURS:+g}",
-        "year_assumption": YEAR,
+        "year_assumption": YEAR,\n        "year_sensitivity_best_candidates": year_diagnostics[:5],\n        "year_sensitivity_note": "Compares the same month/day table against candidate leap years 2000-2040; a lower error is evidence about the source year, not proof of its identity.",
         "days_compared": len(rows),
         "dem": "SRTM 1-arc-second HGT (~30m), 3x3 median filtered",
         "dem_tile": tile,
@@ -289,7 +321,7 @@ def main():
             "SRTM 30m data cannot reliably classify a building versus a hill or tree; no building footprints or LiDAR were used.",
             "Cloud, dust, fog and actual momentary atmospheric refraction are not observed.",
             "All one-degree SRTM tiles intersecting the configured 45km radius are loaded dynamically.",
-            "The source year of the 366-row historical table is undocumented; 2024 is an explicit leap-year assumption.",
+            "The source year of the 366-row historical table is undocumented; 2024 is an explicit leap-year assumption. year_sensitivity.csv ranks candidate leap years but cannot prove the source year.",
             "The historical table is minute-resolution and its visual observation conditions are not documented."
         ],
         "validation_status": "automated computational test only; not field validated"
