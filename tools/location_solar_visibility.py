@@ -251,37 +251,67 @@ def main():
     diffs = np.array([r["table_minus_300m_seconds"] for r in rows], dtype=float)
     abs_diffs = np.abs(diffs)
     terrain_diffs = np.array([r["terrain_minus_flat_seconds"] for r in rows], dtype=float)
-    # Diagnostic: the 366-row table proves a leap-year calendar, but not that its
-    # source year was 2024. Compare plausible leap years without changing the model.
-    year_diagnostics = []
-    for candidate_year in range(2000, 2041, 4):
-        if candidate_year % 100 == 0 and candidate_year % 400 != 0:
-            continue
-        candidate_diffs = []
-        for original_day, table_time in sorted(table.items()):
-            candidate_day = date(candidate_year, original_day.month, original_day.day)
+    # The table is believed to summarize roughly 20 observation years completed
+    # around 2016. Test an approximate 1996-2015 window rather than pretending
+    # the 366 rows identify one leap year. Feb 29 is included only in leap years.
+    observation_years = list(range(1996, 2016))
+    yearly_diagnostics = []
+    daily_model_samples = {(m, d): [] for m, d in
+                           sorted({(day.month, day.day) for day in table})}
+    for candidate_year in observation_years:
+        year_diffs = []
+        for (month, day_number), table_time in sorted(
+                [((d.month, d.day), t) for d, t in table.items()]):
+            try:
+                candidate_day = date(candidate_year, month, day_number)
+            except ValueError:
+                continue
             estimate = crossing(candidate_day, profiles[300.0], ground)
             local_estimate = estimate + timedelta(hours=TZ_HOURS)
-            estimate_sec = local_estimate.hour * 3600 + local_estimate.minute * 60 + local_estimate.second
+            estimate_sec = (local_estimate.hour * 3600 +
+                            local_estimate.minute * 60 +
+                            local_estimate.second)
+            daily_model_samples[(month, day_number)].append(estimate_sec)
             table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
-            delta = table_sec - estimate_sec
-            # Compare circular clock time so midnight wrap cannot create a false large residual.
-            delta = (delta + 43200) % 86400 - 43200
-            candidate_diffs.append(delta)
-        abs_candidate = np.abs(np.asarray(candidate_diffs, dtype=float))
-        year_diagnostics.append({
-            "candidate_leap_year": candidate_year,
-            "mean_signed_table_minus_model_seconds": round(float(np.mean(candidate_diffs)), 2),
-            "mean_absolute_error_seconds": round(float(np.mean(abs_candidate)), 2),
-            "median_absolute_error_seconds": round(float(np.median(abs_candidate)), 2),
-            "p95_absolute_error_seconds": round(float(np.percentile(abs_candidate, 95)), 2),
-            "max_absolute_error_seconds": round(float(np.max(abs_candidate)), 2),
+            delta = (table_sec - estimate_sec + 43200) % 86400 - 43200
+            year_diffs.append(delta)
+        abs_year = np.abs(np.asarray(year_diffs, dtype=float))
+        yearly_diagnostics.append({
+            "candidate_year": candidate_year,
+            "days_compared": len(year_diffs),
+            "mean_signed_table_minus_model_seconds": round(float(np.mean(year_diffs)), 2),
+            "mean_absolute_error_seconds": round(float(np.mean(abs_year)), 2),
+            "median_absolute_error_seconds": round(float(np.median(abs_year)), 2),
+            "p95_absolute_error_seconds": round(float(np.percentile(abs_year, 95)), 2),
         })
-    year_diagnostics.sort(key=lambda item: item["mean_absolute_error_seconds"])
+    climatology_rows = []
+    for (month, day_number), samples in sorted(daily_model_samples.items()):
+        if not samples:
+            continue
+        table_time = next(t for d, t in table.items()
+                          if d.month == month and d.day == day_number)
+        mean_sec = float(np.mean(samples))
+        table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
+        delta = (table_sec - mean_sec + 43200) % 86400 - 43200
+        mean_clock = int(round(mean_sec)) % 86400
+        climatology_rows.append({
+            "month_day": f"{month:02d}-{day_number:02d}",
+            "table_sunrise": table_time,
+            "20yr_mean_model_sunrise": f"{mean_clock // 3600:02d}:{(mean_clock % 3600) // 60:02d}:{mean_clock % 60:02d}",
+            "model_std_dev_seconds": round(float(np.std(samples)), 2),
+            "table_minus_20yr_mean_seconds": round(delta, 2),
+        })
+    climatology_diffs = np.asarray(
+        [row["table_minus_20yr_mean_seconds"] for row in climatology_rows],
+        dtype=float)
     with (OUT / "year_sensitivity.csv").open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(year_diagnostics[0]))
+        writer = csv.DictWriter(f, fieldnames=list(yearly_diagnostics[0]))
         writer.writeheader()
-        writer.writerows(year_diagnostics)
+        writer.writerows(yearly_diagnostics)
+    with (OUT / "20yr_climatology_comparison.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(climatology_rows[0]))
+        writer.writeheader()
+        writer.writerows(climatology_rows)
 
     summary = {
         "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon at 0.25-degree azimuth spacing",
@@ -321,7 +351,7 @@ def main():
             "SRTM 30m data cannot reliably classify a building versus a hill or tree; no building footprints or LiDAR were used.",
             "Cloud, dust, fog and actual momentary atmospheric refraction are not observed.",
             "All one-degree SRTM tiles intersecting the configured 45km radius are loaded dynamically.",
-            "The source year of the 366-row historical table is undocumented; 2024 is an explicit leap-year assumption. year_sensitivity.csv ranks candidate leap years but cannot prove the source year.",
+            "The table is understood to summarize roughly 20 years of observation completed around 2016. The 1996-2015 window is an approximation only; exact observation years and aggregation method remain unverified. See year_sensitivity.csv and 20yr_climatology_comparison.csv.");
             "The historical table is minute-resolution and its visual observation conditions are not documented."
         ],
         "validation_status": "automated computational test only; not field validated"
