@@ -102,7 +102,7 @@ def parse_prayerdata(path: Path) -> dict[date, str]:
 def solar_position(when_utc: datetime, altitude_m: float):
     idx = pvlib.solarposition.get_solarposition(
         time=pd_timestamp(when_utc), latitude=LAT, longitude=LON,
-        altitude=altitude_m, pressure=101325.0, temperature=15.0,
+        altitude=altitude_m, pressure=float(pvlib.atmosphere.alt2pres(altitude_m)), temperature=15.0,
         method="nrel_numpy",
     )
     return float(idx["apparent_elevation"].iloc[0]), float(idx["azimuth"].iloc[0])
@@ -142,16 +142,20 @@ def find_crossing(day: date, horizon_deg: float, observer_elev: float) -> dateti
         instant = local_midnight_utc + timedelta(minutes=minutes)
         apparent_elev, _ = solar_position(instant, observer_elev)
         return apparent_elev + SOLAR_SEMIDIAMETER_DEG - horizon_deg
-    grid = np.arange(0, 721, 5, dtype=float)
-    vals = [f(float(m)) for m in grid]
-    bracket = None
-    for i in range(len(grid)-1):
-        if vals[i] < 0 <= vals[i+1]:
-            bracket = (float(grid[i]), float(grid[i+1]))
-            break
-    if bracket is None:
-        raise RuntimeError(f"No sunrise crossing found for {day}")
-    minutes = brentq(f, *bracket, xtol=0.01)
+    # Sunrise in this region is normally between 01:40 and 04:20 UTC.
+    # A direct bracket avoids thousands of redundant SPA evaluations.
+    bracket = (60.0, 360.0)
+    if not (f(bracket[0]) < 0 <= f(bracket[1])):
+        grid = np.arange(0, 721, 10, dtype=float)
+        vals = [f(float(m)) for m in grid]
+        bracket = None
+        for i in range(len(grid)-1):
+            if vals[i] < 0 <= vals[i+1]:
+                bracket = (float(grid[i]), float(grid[i+1]))
+                break
+        if bracket is None:
+            raise RuntimeError(f"No sunrise crossing found for {day}")
+    minutes = brentq(f, *bracket, xtol=0.05)
     return local_midnight_utc + timedelta(minutes=float(minutes))
 
 
@@ -178,6 +182,12 @@ def main():
         _, azimuth = solar_position(flat_utc, dem_site)
         horizon, obstruction_distance, obstruction_elev = terrain_horizon(dem, spacing, azimuth, dem_site)
         terrain_utc = find_crossing(day, horizon, dem_site)
+        # Re-evaluate the azimuth at the terrain-delayed sunrise and refine once.
+        _, terrain_azimuth = solar_position(terrain_utc, dem_site)
+        if abs(terrain_azimuth - azimuth) > 0.02:
+            azimuth = terrain_azimuth
+            horizon, obstruction_distance, obstruction_elev = terrain_horizon(dem, spacing, azimuth, dem_site)
+            terrain_utc = find_crossing(day, horizon, dem_site)
 
         table_dt = datetime.combine(day, datetime.strptime(table_time, "%H:%M").time())
         table_seconds = table_dt.hour*3600 + table_dt.minute*60
