@@ -36,9 +36,9 @@ permissions:
 
 jobs:
   location-solar-visibility:
-    name: SPA + 360-degree terrain horizon
+    name: SPA + 0.25-degree terrain horizon
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       SOLAR_LAT: ${{ github.event.inputs.latitude || '35.519485' }}
       SOLAR_LON: ${{ github.event.inputs.longitude || '43.472756' }}
