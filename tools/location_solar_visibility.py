@@ -37,49 +37,59 @@ OUT = Path("location-solar-visibility-results")
 OUT.mkdir(exist_ok=True)
 
 
-def download_dem() -> tuple[np.ndarray, float, str]:
-    tile_lat, tile_lon = math.floor(LAT), math.floor(LON)
-    ns = "N" if tile_lat >= 0 else "S"
-    ew = "E" if tile_lon >= 0 else "W"
-    tile = f"{ns}{abs(tile_lat):02d}{ew}{abs(tile_lon):03d}"
-    url = f"https://elevation-tiles-prod.s3.amazonaws.com/skadi/{ns}{abs(tile_lat):02d}/{tile}.hgt.gz"
-    path = OUT / f"{tile}.hgt"
-    if not path.exists():
-        gz_path = OUT / f"{tile}.hgt.gz"
-        req = urllib.request.Request(url, headers={"User-Agent": "moaketei-location-solar-test/2.0"})
-        print(f"Downloading {tile} SRTM 1-arc-second DEM...")
-        with urllib.request.urlopen(req, timeout=180) as response, gz_path.open("wb") as dst:
-            dst.write(response.read())
-        with gzip.open(gz_path, "rb") as src, path.open("wb") as dst:
-            dst.write(src.read())
-        gz_path.unlink(missing_ok=True)
-    raw = np.fromfile(path, dtype=">i2")
-    side = math.isqrt(raw.size)
-    if side not in (1201, 3601) or side * side != raw.size:
-        raise RuntimeError(f"Unexpected SRTM HGT sample count: {raw.size}")
-    dem = raw.astype(np.float32).reshape((side, side))
-    spacing = 1.0 / (side - 1)
-    valid = dem != -32768
-    void_count = int((~valid).sum())
-    if not valid.any():
-        raise RuntimeError("DEM has no valid elevation samples")
-    if void_count:
-        nearest = distance_transform_edt(~valid, return_distances=False, return_indices=True)
-        dem[~valid] = dem[tuple(axis[~valid] for axis in nearest)]
-    return dem, spacing, tile
+def download_dem() -> tuple[dict[int, np.ndarray], float, str]:
+    tile_lat = math.floor(LAT)
+    tile_lons = range(math.floor(LON) - 1, math.floor(LON) + 1)
+    tiles: dict[int, np.ndarray] = {}
+    spacing = 1.0 / 3600.0
+    names = []
+    for tile_lon in tile_lons:
+        ns = "N" if tile_lat >= 0 else "S"
+        ew = "E" if tile_lon >= 0 else "W"
+        tile = f"{ns}{abs(tile_lat):02d}{ew}{abs(tile_lon):03d}"
+        url = f"https://elevation-tiles-prod.s3.amazonaws.com/skadi/{ns}{abs(tile_lat):02d}/{tile}.hgt.gz"
+        path = OUT / f"{tile}.hgt"
+        if not path.exists():
+            gz_path = OUT / f"{tile}.hgt.gz"
+            req = urllib.request.Request(url, headers={"User-Agent": "moaketei-location-solar-test/2.0"})
+            print(f"Downloading {tile} SRTM 1-arc-second DEM...")
+            with urllib.request.urlopen(req, timeout=180) as response, gz_path.open("wb") as dst:
+                dst.write(response.read())
+            with gzip.open(gz_path, "rb") as src, path.open("wb") as dst:
+                dst.write(src.read())
+            gz_path.unlink(missing_ok=True)
+        raw = np.fromfile(path, dtype=">i2")
+        side = math.isqrt(raw.size)
+        if side not in (1201, 3601) or side * side != raw.size:
+            raise RuntimeError(f"Unexpected SRTM HGT sample count for {tile}: {raw.size}")
+        dem = raw.astype(np.float32).reshape((side, side))
+        spacing = 1.0 / (side - 1)
+        valid = dem != -32768
+        void_count = int((~valid).sum())
+        if not valid.any():
+            raise RuntimeError(f"DEM tile {tile} has no valid elevation samples")
+        if void_count:
+            nearest = distance_transform_edt(~valid, return_distances=False, return_indices=True)
+            dem[~valid] = dem[tuple(axis[~valid] for axis in nearest)]
+        tiles[tile_lon] = dem
+        names.append(tile)
+    return tiles, spacing, ",".join(names)
 
-
-def bilinear(dem: np.ndarray, spacing: float, lat: float, lon: float) -> float:
-    row = (math.floor(LAT) + 1.0 - lat) / spacing
-    col = (lon - math.floor(LON)) / spacing
+def bilinear(dems: dict[int, np.ndarray], spacing: float, lat: float, lon: float) -> float:
+    tile_lat = math.floor(LAT)
+    tile_lon = math.floor(lon)
+    if tile_lon not in dems:
+        raise ValueError(f"Missing DEM tile for longitude {tile_lon}: {lat:.5f},{lon:.5f}")
+    dem = dems[tile_lon]
+    row = (tile_lat + 1.0 - lat) / spacing
+    col = (lon - tile_lon) / spacing
     if row < 0 or col < 0 or row >= dem.shape[0] - 1 or col >= dem.shape[1] - 1:
-        raise ValueError(f"Requested point outside DEM tile: {lat:.5f},{lon:.5f}")
+        raise ValueError(f"Requested point outside DEM coverage: {lat:.5f},{lon:.5f}")
     r0, c0 = int(math.floor(row)), int(math.floor(col))
     fr, fc = row - r0, col - c0
     a = float(dem[r0, c0]) * (1 - fc) + float(dem[r0, c0 + 1]) * fc
     b = float(dem[r0 + 1, c0]) * (1 - fc) + float(dem[r0 + 1, c0 + 1]) * fc
     return a * (1 - fr) + b * fr
-
 
 def destination(lat_deg: float, lon_deg: float, bearing_deg: float, distance_m: float):
     lat1, lon1, bearing = map(math.radians, (lat_deg, lon_deg, bearing_deg))
@@ -91,9 +101,9 @@ def destination(lat_deg: float, lon_deg: float, bearing_deg: float, distance_m: 
     return math.degrees(lat2), math.degrees(lon2)
 
 
-def make_horizon_profiles(dem: np.ndarray, spacing: float, ground_m: float):
+def make_horizon_profiles(dems: dict[int, np.ndarray], spacing: float, ground_m: float):
     # Median filtering suppresses isolated one-cell spikes; it does not classify buildings.
-    smooth = median_filter(dem, size=3, mode="nearest")
+    smooth = {lon: median_filter(dem, size=3, mode="nearest") for lon, dem in dems.items()}
     distances = np.arange(MIN_RANGES_M[0], MAX_RANGE_M + STEP_M, STEP_M)
     curvature = (1.0 - REFRACTION_K) * distances**2 / (2.0 * EARTH_RADIUS_M)
     profiles = {r: np.full(360, -90.0, dtype=np.float32) for r in MIN_RANGES_M}
@@ -184,10 +194,10 @@ def main():
     if not table_path.exists():
         raise FileNotFoundError(table_path)
     table = parse_table(table_path)
-    dem, spacing, tile = download_dem()
-    ground = bilinear(dem, spacing, LAT, LON)
+    dems, spacing, tile = download_dem()
+    ground = bilinear(dems, spacing, LAT, LON)
     print(f"Site={LAT},{LON}; DEM ground={ground:.2f}m; eye height={OBSERVER_EYE_M}m; tile={tile}")
-    profiles, peak_dist, peak_height = make_horizon_profiles(dem, spacing, ground)
+    profiles, peak_dist, peak_height = make_horizon_profiles(dems, spacing, ground)
 
     with (OUT / "horizon_profile_360deg.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
