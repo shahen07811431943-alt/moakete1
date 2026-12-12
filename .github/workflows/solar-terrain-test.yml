@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/solar-terrain-test.yml"
       - "tools/solar_terrain_test.py"
+      - "tools/solar-terrain-requirements.txt"
       - "app/src/main/kotlin/com/moakete/PrayerData.kt"
 
 permissions:
@@ -30,7 +31,7 @@ jobs:
       - name: Install scientific dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "numpy<2.3" pandas scipy pvlib
+          python -m pip install -r tools/solar-terrain-requirements.txt
 
       - name: Run SPA and SRTM terrain analysis
         run: python tools/solar_terrain_test.py
