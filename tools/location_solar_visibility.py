@@ -155,26 +155,50 @@ def solar_values(instant: datetime, altitude_m: float):
     return float(sp["apparent_elevation"].iloc[0]), float(sp["azimuth"].iloc[0])
 
 
-def crossing(day: date, profile: np.ndarray, altitude_m: float) -> datetime:
-    midnight_utc = datetime.combine(day, time(0, 0), tzinfo=timezone.utc) - timedelta(hours=TZ_HOURS)
+def sunrise_crossings(day: date, profile: np.ndarray, altitude_m: float) -> tuple[datetime, datetime]:
+    """Return first limb appearance and final permanent appearance before noon.
 
-    def f(minutes: float) -> float:
-        instant = midnight_utc + timedelta(minutes=minutes)
+    A mountain ridge can produce several positive/negative visibility intervals.
+    The prayer-table rule described by the observer is the LAST upward crossing:
+    after it, the solar upper limb remains above the directional terrain horizon.
+    The 30-second scan is refined to sub-second precision with Brent's method.
+    """
+    midnight_utc = datetime.combine(day, time(0, 0), tzinfo=timezone.utc) - timedelta(hours=TZ_HOURS)
+    sample_seconds = 30
+    timestamps = pd.date_range(start=midnight_utc, periods=(12 * 3600 // sample_seconds) + 1,
+                               freq=f"{sample_seconds}s")
+    pressure = float(pvlib.atmosphere.alt2pres(altitude_m))
+    positions = pvlib.solarposition.get_solarposition(
+        timestamps, latitude=LAT, longitude=LON, altitude=altitude_m,
+        pressure=pressure, temperature=15.0, method="nrel_numpy",
+    )
+    elevations = positions["apparent_elevation"].to_numpy(dtype=float)
+    azimuths = positions["azimuth"].to_numpy(dtype=float) % 360.0
+    bearings = np.arange(len(profile), dtype=float) * BEARING_STEP_DEG
+    horizon = np.interp(azimuths, np.append(bearings, 360.0),
+                        np.append(profile.astype(float), float(profile[0])))
+    visibility = elevations + SOLAR_SEMIDIAMETER_DEG - horizon
+    rising = np.flatnonzero((visibility[:-1] < 0.0) & (visibility[1:] >= 0.0))
+    if rising.size == 0:
+        raise RuntimeError(f"No sunrise visibility crossing found for {day}")
+
+    def f(seconds_from_midnight: float) -> float:
+        instant = midnight_utc + timedelta(seconds=seconds_from_midnight)
         elevation, azimuth = solar_values(instant, altitude_m)
         return elevation + SOLAR_SEMIDIAMETER_DEG - horizon_at(profile, azimuth)
 
-    left, right = 120.0, 600.0
-    fl, fr = f(left), f(right)
-    if not (fl < 0.0 <= fr):
-        grid = np.arange(0.0, 721.0, 5.0)
-        vals = [f(float(m)) for m in grid]
-        bracket = next(((float(grid[i]), float(grid[i + 1]))
-                        for i in range(len(grid) - 1) if vals[i] < 0 <= vals[i + 1]), None)
-        if bracket is None:
-            raise RuntimeError(f"No sunrise crossing found for {day}")
-        left, right = bracket
-    minutes = brentq(f, left, right, xtol=0.05)
-    return midnight_utc + timedelta(minutes=float(minutes))
+    def refine(index: int) -> datetime:
+        left = float(index * sample_seconds)
+        right = float((index + 1) * sample_seconds)
+        seconds = brentq(f, left, right, xtol=0.05)
+        return midnight_utc + timedelta(seconds=float(seconds))
+
+    return refine(int(rising[0])), refine(int(rising[-1]))
+
+
+def crossing(day: date, profile: np.ndarray, altitude_m: float) -> datetime:
+    """Return permanent sunrise, not the first transient appearance."""
+    return sunrise_crossings(day, profile, altitude_m)[1]
 
 
 def parse_table(path: Path) -> dict[date, str]:
@@ -220,16 +244,23 @@ def main():
 
     rows = []
     flat_profile = np.zeros(int(round(360.0 / BEARING_STEP_DEG)), dtype=np.float32)
+    first_to_permanent_delays = []
     for day, table_time in sorted(table.items()):
         estimates = {r: crossing(day, profiles[r], ground) for r in MIN_RANGES_M}
-        flat_sunrise = crossing(day, flat_profile, ground)
-        _, az = solar_values(estimates[300.0], ground)
+        first_300m, permanent_300m = sunrise_crossings(day, profiles[300.0], ground)
+        flat_first, flat_sunrise = sunrise_crossings(day, flat_profile, ground)
+        first_to_permanent_delays.append((permanent_300m - first_300m).total_seconds())
+        _, az = solar_values(permanent_300m, ground)
         table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
         record = {
             "date": day.isoformat(),
             "table_sunrise_minute": table_time,
             "solar_azimuth_deg": round(az, 3),
-            "sunrise_flat_model": local_string(flat_sunrise),
+            "sunrise_flat_first_appearance": local_string(flat_first),
+            "sunrise_flat_permanent": local_string(flat_sunrise),
+            "sunrise_first_visibility_300m": local_string(first_300m),
+            "sunrise_permanent_visibility_300m": local_string(permanent_300m),
+            "first_to_permanent_delay_seconds": round((permanent_300m - first_300m).total_seconds(), 2),
             "sunrise_horizon_90m": local_string(estimates[90.0]),
             "sunrise_horizon_300m": local_string(estimates[300.0]),
             "sunrise_horizon_1000m": local_string(estimates[1000.0]),
@@ -314,7 +345,7 @@ def main():
         writer.writerows(climatology_rows)
 
     summary = {
-        "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon at 0.25-degree azimuth spacing",
+        "model": "NREL SPA apparent solar position + 360-degree SRTM directional horizon at 0.25-degree azimuth spacing + persistent-visibility last-crossing rule",
         "coordinates": {"latitude": LAT, "longitude": LON},
         "timezone": f"UTC{TZ_HOURS:+g}",
         "year_assumption": YEAR,
@@ -336,6 +367,14 @@ def main():
         "sensitivity_near_field_exclusions_m": list(MIN_RANGES_M),
         "first_sample_distance_m": STEP_M,
         "near_field_note": "The first DEM sample is 30 m from the observer; sub-cell objects and structures are not resolved by SRTM.",
+        "sunrise_permanent_visibility_rule": {
+            "definition": "Use the last rising crossing of the solar upper limb above the directional terrain horizon before local noon; earlier appearances followed by re-obscuration are rejected.",
+            "scan_resolution_seconds": 30,
+            "root_refinement": "Brent solver to 0.05-second tolerance",
+            "mean_first_to_permanent_delay_seconds": round(float(np.mean(first_to_permanent_delays)), 2),
+            "max_first_to_permanent_delay_seconds": round(float(np.max(first_to_permanent_delays)), 2),
+            "days_with_transient_reappearance": int(np.sum(np.asarray(first_to_permanent_delays) > 1.0))
+        },
         "terrain_vs_flat_model": {
             "mean_signed_terrain_minus_flat_seconds": round(float(np.mean(terrain_diffs)), 2),
             "mean_absolute_terrain_effect_seconds": round(float(np.mean(np.abs(terrain_diffs))), 2),
@@ -354,8 +393,9 @@ def main():
             "SRTM 30m data cannot reliably classify a building versus a hill or tree; no building footprints or LiDAR were used.",
             "Cloud, dust, fog and actual momentary atmospheric refraction are not observed.",
             "All one-degree SRTM tiles intersecting the configured 45km radius are loaded dynamically.",
-            "The table is understood to summarize roughly 20 years of observation completed around 2016. The 1996-2015 window is an approximation only; exact observation years and aggregation method remain unverified. See year_sensitivity.csv and 20yr_climatology_comparison.csv.");
-            "The historical table is minute-resolution and its visual observation conditions are not documented."
+            "The table is understood to summarize roughly 20 years of observation completed around 2016. The 1996-2015 window is an approximation only; exact observation years and aggregation method remain unverified. See year_sensitivity.csv and 20yr_climatology_comparison.csv.",
+            "The historical table is minute-resolution and its visual observation conditions are not documented.",
+            "The last-crossing rule is a terrain-DEM proxy for persistent naked-eye visibility, not an optical observation; local buildings, trees, weather and variable refraction remain unresolved."
         ],
         "validation_status": "automated computational test only; not field validated"
     }
