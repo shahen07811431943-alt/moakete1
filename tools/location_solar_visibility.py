@@ -26,7 +26,7 @@ LAT = float(os.getenv("SOLAR_LAT", "35.520968"))
 LON = float(os.getenv("SOLAR_LON", "43.472522"))
 TZ_HOURS = float(os.getenv("SOLAR_TZ_HOURS", "3"))
 YEAR = int(os.getenv("SOLAR_YEAR", "2024"))  # Calendar mapping only; source observation years are undocumented.
-GROUND_ELEVATION_OVERRIDE_M = os.getenv("SOLAR_GROUND_ELEVATION_M", "220")
+GROUND_ELEVATION_OVERRIDE_M = os.getenv("SOLAR_GROUND_ELEVATION_M", "").strip()
 MAX_RANGE_M = 45_000  # Entire 45 km circle fits inside the N35E043 SRTM tile.
 STEP_M = 30.0
 BEARING_STEP_DEG = 0.25  # Four bearings per degree; ~196 m cross-track at 45 km.
@@ -296,7 +296,7 @@ def train_observation_calibration(rows: list[dict]) -> dict:
         writer.writerows(output_rows)
     return {
         "method": "ordinary least squares; leave-one-month-out cross-validation",
-        "training_site_only": {"latitude": LAT, "longitude": LON, "ground_elevation_m": float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M.strip() else None},
+        "training_site_only": {"latitude": LAT, "longitude": LON, "ground_elevation_m": float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M else None},
         "training_days": int(len(rows)),
         "features": feature_names,
         "coefficients": [round(float(value), 8) for value in coefficients],
@@ -314,7 +314,7 @@ def main():
     table = parse_table(table_path)
     dems, spacing, tile = download_dem()
     dem_ground = bilinear(dems, spacing, LAT, LON)
-    ground = float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M.strip() else dem_ground
+    ground = float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M else dem_ground
     print(f"Site={LAT},{LON}; supplied ground={ground:.2f}m; DEM sample={dem_ground:.2f}m; eye height={OBSERVER_EYE_M}m; tiles={tile}; year={YEAR}; timezone=UTC{TZ_HOURS:+g}")
     profiles, peak_dist, peak_height = make_horizon_profiles(dems, spacing, ground)
 
@@ -379,8 +379,9 @@ def main():
         "dem": "SRTM 1-arc-second HGT (~30m), 3x3 median filtered",
         "dem_tile": tile,
         "site_ground_elevation_m": round(ground, 2),
+        "site_ground_elevation_method": "SRTM DEM bilinear interpolation at observer latitude/longitude" if not GROUND_ELEVATION_OVERRIDE_M else "explicit override",
         "site_dem_sample_elevation_m": round(dem_ground, 2),
-        "site_ground_elevation_source": "user-provided reference elevation" if GROUND_ELEVATION_OVERRIDE_M.strip() else "SRTM DEM sample",
+        "site_ground_elevation_source": "user-provided override" if GROUND_ELEVATION_OVERRIDE_M else "automatically sampled from SRTM DEM at observer coordinates",
         "observer_eye_height_m": OBSERVER_EYE_M,
         "horizon_directions": int(round(360.0 / BEARING_STEP_DEG)),
         "horizon_angular_step_deg": BEARING_STEP_DEG,
