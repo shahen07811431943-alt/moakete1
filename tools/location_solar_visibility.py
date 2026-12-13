@@ -380,6 +380,7 @@ def main():
         "dem_tile": tile,
         "site_ground_elevation_m": round(ground, 2),
         "site_ground_elevation_method": "SRTM DEM bilinear interpolation at observer latitude/longitude" if not GROUND_ELEVATION_OVERRIDE_M else "explicit override",
+        "site_ground_elevation_method": "SRTM DEM bilinear interpolation at observer latitude/longitude" if not GROUND_ELEVATION_OVERRIDE_M else "explicit override",
         "site_dem_sample_elevation_m": round(dem_ground, 2),
         "site_ground_elevation_source": "user-provided override" if GROUND_ELEVATION_OVERRIDE_M else "automatically sampled from SRTM DEM at observer coordinates",
         "observer_eye_height_m": OBSERVER_EYE_M,
