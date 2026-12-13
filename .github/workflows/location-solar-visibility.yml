@@ -19,11 +19,6 @@ on:
         required: false
         default: "3"
         type: string
-      ground_elevation_m:
-        description: "Known observer ground elevation above mean sea level (metres)"
-        required: false
-        default: "220"
-        type: string
       year:
         description: "Calendar year used to map the 366-row reference table"
         required: false
@@ -51,7 +46,6 @@ jobs:
       SOLAR_LAT: ${{ github.event.inputs.latitude || '35.520968' }}
       SOLAR_LON: ${{ github.event.inputs.longitude || '43.472522' }}
       SOLAR_TZ_HOURS: ${{ github.event.inputs.timezone_hours || '3' }}
-      SOLAR_GROUND_ELEVATION_M: ${{ github.event.inputs.ground_elevation_m || '220' }}
       SOLAR_YEAR: ${{ github.event.inputs.year || '2024' }}
     steps:
       - name: Checkout test branch
