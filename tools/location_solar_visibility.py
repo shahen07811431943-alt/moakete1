@@ -257,7 +257,7 @@ def predict_observation_correction(record: dict, coefficients: list[float]) -> f
     return float(features @ weights)
 
 
-def train_observation_calibration(rows: list[dict]) -> dict:
+def train_observation_calibration(rows: list[dict], ground_elevation_m: float | None = None) -> dict:
     """Fit observed-minus-terrain residuals; report leave-one-month-out validation."""
     feature_names = [
         "intercept", "sin_declination", "cos_declination",
@@ -296,7 +296,7 @@ def train_observation_calibration(rows: list[dict]) -> dict:
         writer.writerows(output_rows)
     return {
         "method": "ordinary least squares; leave-one-month-out cross-validation",
-        "training_site_only": {"latitude": LAT, "longitude": LON, "ground_elevation_m": float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M else None},
+        "training_site_only": {"latitude": LAT, "longitude": LON, "ground_elevation_m": ground_elevation_m},
         "training_days": int(len(rows)),
         "features": feature_names,
         "coefficients": [round(float(value), 8) for value in coefficients],
@@ -311,7 +311,13 @@ def main():
     table_path = Path("app/src/main/kotlin/com/moakete/PrayerData.kt")
     if not table_path.exists():
         raise FileNotFoundError(table_path)
-    table = parse_table(table_path)
+    compare_reference = os.getenv("SOLAR_COMPARE_REFERENCE_TABLE", "true").lower() in ("1", "true", "yes")
+    if compare_reference:
+        table = parse_table(table_path)
+    else:
+        start = date(YEAR, 1, 1)
+        end = date(YEAR, 12, 31)
+        table = {start + timedelta(days=i): "" for i in range((end - start).days + 1)}
     dems, spacing, tile = download_dem()
     dem_ground = bilinear(dems, spacing, LAT, LON)
     ground = float(GROUND_ELEVATION_OVERRIDE_M) if GROUND_ELEVATION_OVERRIDE_M else dem_ground
@@ -336,10 +342,14 @@ def main():
         flat_first, flat_sunrise = sunrise_crossings(day, flat_profile, ground)
         first_to_permanent_delays.append((permanent_300m - first_300m).total_seconds())
         _, az = solar_values(permanent_300m, ground)
-        table_sec = int(table_time[:2]) * 3600 + int(table_time[3:]) * 60
+        table_sec = (int(table_time[:2]) * 3600 + int(table_time[3:]) * 60) if compare_reference else None
+        model_local = estimates[300.0] + timedelta(hours=TZ_HOURS)
+        flat_local = flat_sunrise + timedelta(hours=TZ_HOURS)
+        table_minus_model = int(round(table_sec - (model_local.hour * 3600 + model_local.minute * 60 + model_local.second))) if compare_reference else None
+        table_minus_flat = int(round(table_sec - (flat_local.hour * 3600 + flat_local.minute * 60 + flat_local.second))) if compare_reference else None
         record = {
             "date": day.isoformat(),
-            "table_sunrise_minute": table_time,
+            "table_sunrise_minute": table_time if compare_reference else "NOT_COMPARED",
             "solar_azimuth_deg": round(az, 3),
             "sunrise_flat_first_appearance": local_string(flat_first),
             "sunrise_flat_permanent": local_string(flat_sunrise),
@@ -349,13 +359,10 @@ def main():
             "sunrise_horizon_90m": local_string(estimates[90.0]),
             "sunrise_horizon_300m": local_string(estimates[300.0]),
             "sunrise_horizon_1000m": local_string(estimates[1000.0]),
-            "table_minus_300m_seconds": int(round((table_sec - (
-                (estimates[300.0] + timedelta(hours=TZ_HOURS)).hour * 3600 +
-                (estimates[300.0] + timedelta(hours=TZ_HOURS)).minute * 60 +
-                (estimates[300.0] + timedelta(hours=TZ_HOURS)).second)))),
+            "table_minus_300m_seconds": table_minus_model,
             "horizon_300m_deg": round(horizon_at(profiles[300.0], az), 5),
             "terrain_minus_flat_seconds": int(round((estimates[300.0] - flat_sunrise).total_seconds())),
-            "table_minus_flat_seconds": int(round((table_sec - ((flat_sunrise + timedelta(hours=TZ_HOURS)).hour * 3600 + (flat_sunrise + timedelta(hours=TZ_HOURS)).minute * 60 + (flat_sunrise + timedelta(hours=TZ_HOURS)).second)))),
+            "table_minus_flat_seconds": table_minus_flat,
         }
         rows.append(record)
 
@@ -364,8 +371,8 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    observation_calibration = train_observation_calibration(rows)
-    diffs = np.array([r["table_minus_300m_seconds"] for r in rows], dtype=float)
+    observation_calibration = train_observation_calibration(rows, ground) if compare_reference else None
+    diffs = np.array([r["table_minus_300m_seconds"] for r in rows], dtype=float) if compare_reference else np.array([], dtype=float)
     abs_diffs = np.abs(diffs)
     terrain_diffs = np.array([r["terrain_minus_flat_seconds"] for r in rows], dtype=float)
     summary = {
@@ -375,6 +382,7 @@ def main():
         "calendar_mapping_year": YEAR,
         "observation_years": "unknown; no synthetic 20-year date window is assumed",
         "days_compared": len(rows),
+        "reference_table_comparison_enabled": compare_reference,
         "observation_calibration": observation_calibration,
         "dem": "SRTM 1-arc-second HGT (~30m), 3x3 median filtered",
         "dem_tile": tile,
@@ -407,13 +415,13 @@ def main():
             "mean_absolute_terrain_effect_seconds": round(float(np.mean(np.abs(terrain_diffs))), 2),
             "max_absolute_terrain_effect_seconds": round(float(np.max(np.abs(terrain_diffs))), 2)
         },
-        "table_vs_300m_model": {
+        "table_vs_300m_model": ({
             "mean_signed_table_minus_model_seconds": round(float(np.mean(diffs)), 2),
             "mean_absolute_error_seconds": round(float(np.mean(abs_diffs)), 2),
             "median_absolute_error_seconds": round(float(np.median(abs_diffs)), 2),
             "p95_absolute_error_seconds": round(float(np.percentile(abs_diffs, 95)), 2),
             "max_absolute_error_seconds": round(float(np.max(abs_diffs)), 2),
-        },
+        } if compare_reference else None),
         "limitations": [
             "This is a location-based geometric estimate, not direct optical observation.",
             "Near-field sensitivity is reported at 30, 90, 300, 500 and 1000 m; the first DEM sample is 30 m and sub-cell objects remain unresolved.",
