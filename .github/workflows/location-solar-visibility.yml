@@ -1,29 +1,9 @@
-name: Location-Based Solar Visibility Test
-# Runs the persistent-visibility terrain model and compares it with the historical observation table.
+name: Iraq Multi-Location Solar Visibility Test
+# Runs one independent terrain/solar calculation per Iraq test location.
+# Only the original observation site is compared with the historical prayer table.
 
 on:
   workflow_dispatch:
-    inputs:
-      latitude:
-        description: "Observer latitude (decimal degrees)"
-        required: false
-        default: "35.520968"
-        type: string
-      longitude:
-        description: "Observer longitude (decimal degrees)"
-        required: false
-        default: "43.472522"
-        type: string
-      timezone_hours:
-        description: "Local UTC offset in hours"
-        required: false
-        default: "3"
-        type: string
-      year:
-        description: "Calendar year used to map the 366-row reference table"
-        required: false
-        default: "2024"
-        type: string
   push:
     branches:
       - "test/solar-terrain-raytrace"
@@ -39,14 +19,60 @@ permissions:
 
 jobs:
   location-solar-visibility:
-    name: SPA + 0.25-degree terrain horizon
+    name: ${{ matrix.site }} — SPA + DEM horizon
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - site: reference
+            latitude: "35.520968"
+            longitude: "43.472522"
+            compare_table: "true"
+          - site: reference_plus_1km_east
+            latitude: "35.520968"
+            longitude: "43.48350"
+            compare_table: "false"
+          - site: erbil
+            latitude: "36.1911"
+            longitude: "44.0092"
+            compare_table: "false"
+          - site: erbil_plus_1km_east
+            latitude: "36.1911"
+            longitude: "44.0203"
+            compare_table: "false"
+          - site: mosul
+            latitude: "36.3350"
+            longitude: "43.1189"
+            compare_table: "false"
+          - site: baghdad
+            latitude: "33.3152"
+            longitude: "44.3661"
+            compare_table: "false"
+          - site: basra
+            latitude: "30.5085"
+            longitude: "47.7804"
+            compare_table: "false"
+          - site: sulaymaniyah
+            latitude: "35.5610"
+            longitude: "45.4300"
+            compare_table: "false"
+          - site: najaf
+            latitude: "32.0003"
+            longitude: "44.3354"
+            compare_table: "false"
+          - site: ramadi
+            latitude: "33.4206"
+            longitude: "43.3078"
+            compare_table: "false"
     env:
-      SOLAR_LAT: ${{ github.event.inputs.latitude || '35.520968' }}
-      SOLAR_LON: ${{ github.event.inputs.longitude || '43.472522' }}
-      SOLAR_TZ_HOURS: ${{ github.event.inputs.timezone_hours || '3' }}
-      SOLAR_YEAR: ${{ github.event.inputs.year || '2024' }}
+      SOLAR_LAT: ${{ matrix.latitude }}
+      SOLAR_LON: ${{ matrix.longitude }}
+      SOLAR_TZ_HOURS: "3"
+      SOLAR_YEAR: "2024"
+      SOLAR_COMPARE_REFERENCE_TABLE: ${{ matrix.compare_table }}
     steps:
       - name: Checkout test branch
         uses: actions/checkout@v4
@@ -59,16 +85,20 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r tools/solar-terrain-requirements.txt
       - name: Compile and test observation calibration
+        if: matrix.site == 'reference'
         run: |
           python -m py_compile tools/location_solar_visibility.py tests/test_location_solar_visibility.py
           python -m unittest discover -s tests -p "test_location_solar_visibility.py" -v
-      - name: Run location-only solar visibility calculation
+      - name: Compile model
+        if: matrix.site != 'reference'
+        run: python -m py_compile tools/location_solar_visibility.py
+      - name: Run location solar visibility calculation
         run: python tools/location_solar_visibility.py
       - name: Upload location solar visibility report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: location-solar-visibility-report
+          name: solar-visibility-${{ matrix.site }}
           path: location-solar-visibility-results/
           if-no-files-found: warn
           retention-days: 30
